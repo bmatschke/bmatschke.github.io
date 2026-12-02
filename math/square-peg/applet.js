@@ -1,406 +1,799 @@
-"use strict";
 
-const canvas = document.querySelector("#curve");
-const context = canvas.getContext("2d");
-const width = canvas.width / 2;
-const height = canvas.height / 2;
-const curveType = document.querySelector("#curve-type");
-const ratio = document.querySelector("#aspect-ratio");
-const ratioValue = document.querySelector("#ratio-value");
-const fitPoints = document.querySelector("#fit-points");
-const highContrast = document.querySelector("#high-contrast");
-const result = document.querySelector("#result");
-const removePoint = document.querySelector("#remove-point");
-const fileInput = document.querySelector("#file");
-const fileError = document.querySelector("#file-error");
 
-const worker = new Worker("geometry.js");
-let pendingSearch = null;
-let searching = false;
-let points;
-let segments;
-let rectangles = [];
-let view;
-let selected = -1;
-let hovered = -1;
-let highlighted = -1;
-let drag = null;
+//////////////////// Canvas /////////////////////
 
-context.scale(2, 2);
-context.lineJoin = "round";
+var root;
 
-function point(x, y) {
-  return { x, y };
+//The following is the canvas that is seen in the browser:
+var canvasDOM; 
+var contextDOM; 
+
+//The following is the buffer canvas that we draw to.
+//Once drawing is finished, simply call canvasDOMUpdate() to show what was drawn.
+//This is my way to do dubble buffering. Is there a better way?
+var canvas; 
+var context; 
+
+
+var doubleBuffering = false;
+
+
+
+function canvasDOMUpdate() {
+  if (doubleBuffering)
+    contextDOM.drawImage(canvas, 0, 0);
 }
 
-function buildCurve() {
-  const steps = curveType.value === "smooth" ? 10 : 1;
-  const vertices = [];
-  for (let index = 0; index < points.length; index += 1) {
-    if (steps === 1) {
-      vertices.push(points[index]);
-      continue;
-    }
-    const controls = [-1, 0, 1, 2].map(offset => points[(index + offset + points.length) % points.length]);
-    for (let step = 0; step < steps; step += 1) {
-      const time = step / steps;
-      const timeSquared = time * time;
-      const timeCubed = timeSquared * time;
-      const weights = [
-        (1 - time) ** 3 / 6,
-        (4 - 6 * timeSquared + 3 * timeCubed) / 6,
-        (1 + 3 * time + 3 * timeSquared - 3 * timeCubed) / 6,
-        timeCubed / 6,
-      ];
-      const vertex = point(0, 0);
-      controls.forEach((control, controlIndex) => {
-        vertex.x += control.x * weights[controlIndex];
-        vertex.y += control.y * weights[controlIndex];
-      });
-      vertices.push(vertex);
-    }
-  }
-  return vertices.map((start, index) => ({
-    start,
-    end: vertices[(index + 1) % vertices.length],
-    after: Math.floor(index / steps),
-  }));
+
+//////////////////// Klasse Punkt /////////////////////
+
+function Punkt(x,y) {
+  this.x = x;
+  this.y = y;
+  this.bewegt = true;
+  
+  this.toString = function() {
+    return "("+this.x+";"+this.y+")";
+  };
 }
 
-function fitView() {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const { x, y } of points) {
-    minX = Math.min(minX, x);
-    maxX = Math.max(maxX, x);
-    minY = Math.min(minY, y);
-    maxY = Math.max(maxY, y);
-  }
-  const span = Math.max(maxX - minX, (maxY - minY) * width / height);
-  const worldWidth = 1.2 * Math.max(span || 20, Number.MIN_VALUE * width);
-  view = { x: minX + (maxX - minX) / 2, y: minY + (maxY - minY) / 2, worldWidth };
+dreheANeunzigGradUmBUndSkaliere = function(PunktA, PunktB, faktor) {
+  return new Punkt(PunktB.x+faktor*(PunktB.y-PunktA.y),PunktB.y+faktor*(PunktA.x-PunktB.x));    	   
+};
+  
+dreheAMinusNeunzigGradUmBUndSkaliere = function(PunktA, PunktB, faktor) {
+  return new Punkt(PunktB.x+faktor*(-PunktB.y+PunktA.y),PunktB.y+faktor*(-PunktA.x+PunktB.x));    	   
+};
+
+//////////////////// Klasse Kante /////////////////////
+
+function Kante(PunktA, PunktB, PunktIndexA, PunktIndexB) {
+  this.A = PunktA; //Randpunkt 1
+  this.B = PunktB; //Randpunkt 2
+  this.indexA = PunktIndexA; //naehester vom Benutzer gesetzter Punkt 1 (i.A. kein Randpunkt!)
+  this.indexB = PunktIndexB; //naehester vom Benutzer gesetzter Punkt 2 (i.A. kein Randpunkt!)
+  this.bewegt = true;
 }
 
-function toCanvas({ x, y }) {
-  return point(width / 2 + (x - view.x) / view.worldWidth * width,
-    height / 2 - (y - view.y) / view.worldWidth * width);
+//////////////////// Klasse Quadrat /////////////////////
+
+function Quadrat(PunktA, PunktB, PunktC, PunktD, KanteIndexKa, KanteIndexKb, KanteIndexKc, KanteIndexKd) {
+  this.A = PunktA; //Ecke vom Quadrat
+  this.B = PunktB;
+  this.C = PunktC;
+  this.D = PunktD;
+  this.indexKa = KanteIndexKa; //Referenz auf die Kante, die den Punkt A enthaelt.
+  this.indexKb = KanteIndexKb;
+  this.indexKc = KanteIndexKc;
+  this.indexKd = KanteIndexKd;
 }
 
-function fromCanvas({ x, y }) {
-  return point(view.x + (x - width / 2) / width * view.worldWidth,
-    view.y - (y - height / 2) / width * view.worldWidth);
+//////////////////// Das eigentliche Square Peg Programm /////////////////////
+
+var punktRadius                   = 3;
+var selektierRadius               = 10;
+var selektierRadiusKurve          = 30;
+    
+var colorHinterhintergrund        = '#dcdcfa';
+var colorHintergrund              = '#e6e6ff';
+var colorPunkte                   = '#d26464';
+var colorKurve                    = '#b4b4fa';
+var colorQuadrat                  = '#fa6464';
+var colorSelektierterPunkt        = '#b4c8f0';
+var colorSelektierteKanten        = '#50648c';
+var colorBewegen                  = '#f0f0f0';
+    
+var splineSteps                   = 10; //10;
+    
+var sichBewegenderPunkt                 = -1;
+var punktInDerNaeheDerMaus              = -1;
+var endpunktADerKanteInDerNaeheDerMaus  = null;
+var mausX                               = 0;
+var mausY                               = 0;
+    
+var minX                             = -10;
+var minY                             = -10;
+var maxX                             = 10;
+var maxY                             = 10;
+    
+var seitenVerhaeltnis                = 1;
+    
+var punkte                           = []; //die gegebenen Punkte
+var kanten                           = []; //die Kurve die duch die Punkte geht
+var quadrate                         = []; //die Quadrate die auf der Kurve liegen
+    
+var initialisiert                    = false;
+    
+var mausX                            = 0;
+var mausY                            = 0;
+    
+function init() {
+  ladeStandardPunktKonfiguration();
+  initialisiert = true;
+  paint();
 }
 
-function strokePath(vertices, color, closed = false) {
-  context.beginPath();
-  vertices.forEach((vertex, index) => {
-    const { x, y } = toCanvas(vertex);
-    if (index === 0) context.moveTo(x, y);
-    else context.lineTo(x, y);
-  });
-  if (closed) context.closePath();
-  context.strokeStyle = color;
-  context.stroke();
+function ladeStandardPunktKonfiguration() {
+  punkte = [];
+  punkte.push(new Punkt(5,5));
+  punkte.push(new Punkt(8,2));
+  punkte.push(new Punkt(2,3));
+  kanten = [];
+  quadrate = [];
+  fangePunkte();
+  berechneKurve(false);
+  berechneQuadrate(false);
 }
 
-function draw() {
-  const contrast = highContrast.checked;
-  context.fillStyle = contrast ? "#fff" : "#e6e6ff";
-  context.fillRect(0, 0, width, height);
-  context.lineWidth = 2;
-  strokePath(segments.map(segment => segment.start), contrast ? "#383838" : "#7373b2", true);
+function paint() {
+  //antialiasing is automatisch
+  var P;
+  var K;
+  var Q;
+  
+  var normalColors = $("#selectColors").val() == "normal";
+  
+  context.lineWidth = normalColors ? 2 : 2;
+  context.fillStyle = normalColors ? colorHintergrund : "#fff";
+  context.fillRect(0,0,canvasDOM.width,canvasDOM.height);
 
-  if (highlighted !== -1 && hovered === -1 && !drag) {
-    const section = segments.filter(segment => segment.after === highlighted);
-    strokePath([section[0].start, ...section.map(segment => segment.end)], "#3b4276");
-  }
-
-  for (const rectangle of rectangles) {
-    strokePath(rectangle, contrast ? "#176133" : "#b52e36", true);
-  }
-
-  points.forEach((control, index) => {
-    const { x, y } = toCanvas(control);
+  
+  
+  for (var i=0; i<punkte.length; i++) {
+    P = punkte[i];
     context.beginPath();
-    context.arc(x, y, 4.5, 0, 2 * Math.PI);
-    context.fillStyle = "#ab2639";
+    context.arc(koordinatenInPixelX(P.x), koordinatenInPixelY(P.y), punktRadius, 0, 2 * Math.PI, false);
+    context.fillStyle = colorPunkte;
     context.fill();
-    context.strokeStyle = "#fff";
-    context.lineWidth = 1;
+    //context.lineWidth = 1;
+    //context.strokeStyle = '#003300';
+    //context.stroke();
+  }
+
+  
+  
+  
+  
+  //Ggf. selektierten Punkt zeichnen:
+  if (sichBewegenderPunkt!=-1) {
+    P = punkte[sichBewegenderPunkt];
+    context.beginPath();
+    context.arc(koordinatenInPixelX(P.x), koordinatenInPixelY(P.y), selektierRadius, 0, 2 * Math.PI, false);
+    context.strokeStyle = colorBewegen;
     context.stroke();
-    if (index === selected || index === hovered) {
-      context.beginPath();
-      context.arc(x, y, 9, 0, 2 * Math.PI);
-      context.strokeStyle = "#34335c";
-      context.lineWidth = 1.5;
-      context.stroke();
-    }
-  });
-  removePoint.disabled = selected === -1 || points.length <= 3;
-}
-
-function showResult() {
-  const name = Number(ratio.value) === 1 ? "square" : "rectangle";
-  const count = rectangles.length;
-  result.textContent = `${count} inscribed ${name}${count === 1 ? "" : "s"} found.`;
-}
-
-function startSearch() {
-  if (searching || !pendingSearch) return;
-  searching = true;
-  worker.postMessage(pendingSearch);
-  pendingSearch = null;
-}
-
-function search() {
-  ratioValue.value = Number(ratio.value).toFixed(3);
-  rectangles = [];
-  result.textContent = "Searching the curve…";
-  pendingSearch = { segments, ratio: Number(ratio.value) };
-  startSearch();
-  draw();
-}
-
-worker.addEventListener("message", ({ data }) => {
-  searching = false;
-  if (pendingSearch) {
-    startSearch();
-    return;
+  } else 
+  if (punktInDerNaeheDerMaus!=-1) {
+    P = punkte[punktInDerNaeheDerMaus];
+    context.beginPath();
+    context.arc(koordinatenInPixelX(P.x), koordinatenInPixelY(P.y), selektierRadius, 0, 2 * Math.PI, false);
+    context.strokeStyle = colorSelektierterPunkt;
+    context.stroke();
   }
-  rectangles = data;
-  showResult();
-  draw();
-});
 
-worker.addEventListener("error", () => {
-  result.textContent = "The rectangle search could not run. Reload the page to try again.";
-});
 
-function updateCurve() {
-  segments = buildCurve();
-  highlighted = -1;
-  search();
-}
-
-function replacePoints(replacement) {
-  if (drag) canvas.releasePointerCapture(drag.pointerId);
-  points = replacement;
-  selected = hovered = -1;
-  drag = null;
-  fileError.hidden = true;
-  fitView();
-  updateCurve();
-}
-
-function restart() {
-  replacePoints([point(5, 5), point(8, 2), point(2, 3)]);
-}
-
-function canvasPosition(event) {
-  const bounds = canvas.getBoundingClientRect();
-  return {
-    x: (event.clientX - bounds.left) * width / bounds.width,
-    y: (event.clientY - bounds.top) * height / bounds.height,
-    scale: width / bounds.width,
-  };
-}
-
-function nearestPoint(position, radius) {
-  let nearest = -1;
-  let best = radius * position.scale;
-  points.forEach((control, index) => {
-    const { x, y } = toCanvas(control);
-    const distance = Math.hypot(x - position.x, y - position.y);
-    if (distance < best) {
-      best = distance;
-      nearest = index;
-    }
-  });
-  return nearest;
-}
-
-function nearestSection(position) {
-  let nearest = -1;
-  let best = 24 * position.scale;
-  for (const { start, end, after } of segments) {
-    const origin = toCanvas(start);
-    const target = toCanvas(end);
-    const dx = target.x - origin.x;
-    const dy = target.y - origin.y;
-    const lengthSquared = dx * dx + dy * dy;
-    const projection = (position.x - origin.x) * dx + (position.y - origin.y) * dy;
-    const fraction = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1, projection / lengthSquared));
-    const distance = Math.hypot(position.x - origin.x - fraction * dx, position.y - origin.y - fraction * dy);
-    if (distance < best) {
-      best = distance;
-      nearest = after;
-    }
+  
+  //Spline zeichnen:
+  for (var i=0; i<kanten.length; i++) {
+    K = kanten[i];
+    context.beginPath();
+    if (K.indexA!=endpunktADerKanteInDerNaeheDerMaus ||
+        sichBewegenderPunkt != -1 ||
+        punktInDerNaeheDerMaus != -1)
+      context.strokeStyle = normalColors ? colorKurve : "#555";
+    else
+      context.strokeStyle = colorSelektierteKanten;
+    context.moveTo(koordinatenInPixelX(K.A.x),koordinatenInPixelY(K.A.y));
+    context.lineTo(koordinatenInPixelX(K.B.x),koordinatenInPixelY(K.B.y));
+    context.stroke();
   }
-  return nearest;
+            
+  //Quadrate zeichnen:
+  for (var i=0; i<quadrate.length; i++) {
+    Q = quadrate[i];
+    context.beginPath();
+    context.strokeStyle = normalColors ? colorQuadrat : "#252";
+    context.moveTo(koordinatenInPixelX(Q.A.x),koordinatenInPixelY(Q.A.y));
+    context.lineTo(koordinatenInPixelX(Q.B.x),koordinatenInPixelY(Q.B.y));
+    context.lineTo(koordinatenInPixelX(Q.C.x),koordinatenInPixelY(Q.C.y));
+    context.lineTo(koordinatenInPixelX(Q.D.x),koordinatenInPixelY(Q.D.y));
+    context.lineTo(koordinatenInPixelX(Q.A.x),koordinatenInPixelY(Q.A.y));
+    context.stroke();
+    //LabelOutput.setText("Quadrate: "+quadrate.size());
+    //LabelOutput.setText(punkte.toString());
+  } 
 }
 
-function deletePoint(index) {
-  if (index < 0 || points.length <= 3 || drag) return;
-  points.splice(index, 1);
-  selected = Math.min(index, points.length - 1);
-  hovered = -1;
-  if (fitPoints.checked) fitView();
-  updateCurve();
-}
+// Array Remove - By John Resig (MIT Licensed)
+Array.prototype.remove = function(from, to) {
+  var rest = this.slice((to || from) + 1 || this.length);
+  this.length = from < 0 ? this.length + from : from;
+  return this.push.apply(this, rest);
+};
 
-canvas.addEventListener("pointerdown", event => {
-  if (drag || (event.button !== 0 && event.button !== 2)) return;
-  const position = canvasPosition(event);
-  selected = nearestPoint(position, event.pointerType === "touch" ? 20 : 10);
-  hovered = -1;
+function mousePressed(event) {
+
+  //debugMessage(event.button);
+
+  var i = ermittlePunktInDerNaeheDerMaus();
+  if (event.button === 0) {
+    //Linke Maustaste gedrückt:
+    //Bewegen oder Hinzufügen eines Punktes:
+    if (i!=-1)
+      sichBewegenderPunkt = i;
+    else {
+      sichBewegenderPunkt = neuerPunkt(pixelInKoordinatenX(mausX),pixelInKoordinatenY(mausY));
+    }
+    paint();
+  } else
   if (event.button === 2) {
-    deletePoint(selected);
-    draw();
-    return;
+    //Rechte Maustaste gedrückt:
+    //Löschen eines Punktes:
+    if (i!=-1 && punkte.length>=4) {
+      //punkte.get((i-1)%(punkte.size())).bewegt = true;
+      punkte[i].bewegt = true; //wird fuer die anliegenden Kanten gebraucht
+      punkte[(i+1)%(punkte.length)].bewegt = true;
+      punkte.remove(i);
+      sichBewegenderPunkt = -1;
+      punktInDerNaeheDerMaus = -1;
+      berechneKurve(false);
+      berechneQuadrate(false);
+      paint();
+    }                                                      
   }
-  event.preventDefault();
-  canvas.focus({ preventScroll: true });
-  if (selected === -1) {
-    const section = nearestSection(position);
-    if (section === -1) {
-      draw();
-      return;
-    }
-    selected = section + 1;
-    points.splice(selected, 0, fromCanvas(position));
-    updateCurve();
-  }
-  const origin = toCanvas(points[selected]);
-  drag = {
-    pointerId: event.pointerId,
-    offset: point(origin.x - position.x, origin.y - position.y),
-  };
-  canvas.setPointerCapture(event.pointerId);
-  draw();
-});
-
-canvas.addEventListener("pointermove", event => {
-  const position = canvasPosition(event);
-  if (drag) {
-    if (event.pointerId !== drag.pointerId) return;
-    const x = Math.min(width - 4, Math.max(4, position.x + drag.offset.x));
-    const y = Math.min(height - 4, Math.max(4, position.y + drag.offset.y));
-    points[selected] = fromCanvas(point(x, y));
-    updateCurve();
-    return;
-  }
-  if (event.pointerType === "touch") return;
-  const nextPoint = nearestPoint(position, 10);
-  const nextSection = nextPoint === -1 ? nearestSection(position) : -1;
-  if (nextPoint === hovered && nextSection === highlighted) return;
-  hovered = nextPoint;
-  highlighted = nextSection;
-  canvas.style.cursor = hovered !== -1 ? "grab" : highlighted !== -1 ? "crosshair" : "";
-  draw();
-});
-
-function finishDrag(event) {
-  if (!drag || event.pointerId !== drag.pointerId) return;
-  drag = null;
-  if (fitPoints.checked) fitView();
-  draw();
 }
+    
+function mouseMoved(event) {
+  var neuZeichnen = false;
 
-canvas.addEventListener("pointerup", finishDrag);
-canvas.addEventListener("pointercancel", finishDrag);
-canvas.addEventListener("lostpointercapture", finishDrag);
 
-canvas.addEventListener("pointerleave", () => {
-  hovered = highlighted = -1;
-  canvas.style.cursor = "";
-  draw();
-});
+  determineMousePosition(event);
 
-canvas.addEventListener("contextmenu", event => event.preventDefault());
-
-canvas.addEventListener("keydown", event => {
-  const movements = {
-    ArrowUp: point(0, -1),
-    ArrowDown: point(0, 1),
-    ArrowLeft: point(-1, 0),
-    ArrowRight: point(1, 0),
-  };
-  const movement = Object.hasOwn(movements, event.key) ? movements[event.key] : null;
-  if (drag || !(movement || ["PageUp", "PageDown", "Insert", "Delete"].includes(event.key))) return;
-  event.preventDefault();
-  if (event.key === "PageUp" || event.key === "PageDown") {
-    const direction = event.key === "PageUp" ? -1 : 1;
-    selected = selected === -1 ? 0 : (selected + direction + points.length) % points.length;
-    draw();
-    return;
-  }
-  if (selected === -1) selected = 0;
-  if (event.key === "Delete") {
-    deletePoint(selected);
-    draw();
-    return;
-  }
-  if (movement) {
-    const position = toCanvas(points[selected]);
-    const step = event.shiftKey ? 12 : 3;
-    points[selected] = fromCanvas(point(position.x + movement.x * step, position.y + movement.y * step));
+  //debugMessage(pixelInKoordinatenX(mausX)+" "+pixelInKoordinatenY(mausY));
+  
+  if (sichBewegenderPunkt!=-1) {
+    var P = punkte[sichBewegenderPunkt];
+    Q = P;
+    R = {x: P.x, y: P.y};
+    P.x = pixelInKoordinatenX(mausX);
+    P.y = pixelInKoordinatenY(mausY);
+    P.bewegt = true;
+    //debugMessage("Punkt bewegt sich:"+P+Q+R.x);
+    berechneKurve(false);
+    berechneQuadrate(false);
+    neuZeichnen = true;
   } else {
-    const current = points[selected];
-    const next = points[(selected + 1) % points.length];
-    selected += 1;
-    points.splice(selected, 0, point(current.x + (next.x - current.x) / 2, current.y + (next.y - current.y) / 2));
-  }
-  if (fitPoints.checked) fitView();
-  updateCurve();
-});
-
-function parsePoints(source) {
-  const lines = source.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const imported = lines.map(line => {
-    const body = line.startsWith("(") && line.endsWith(")") ? line.slice(1, -1) : line;
-    const coordinates = body.split(";").map(value => value.trim());
-    if (coordinates.length !== 2 || coordinates.some(value => !value ||
-      !Number.isFinite(Number(value)) || Math.abs(Number(value)) > 1e100)) {
-      throw new Error("Each line must contain a point in the form (x;y).");
+    var P = ermittlePunktInDerNaeheDerMaus();
+    if (P!=punktInDerNaeheDerMaus) {
+      punktInDerNaeheDerMaus = P;    
+      neuZeichnen = true;                    
     }
-    return point(Number(coordinates[0]), Number(coordinates[1]));
-  });
-  if (imported.length < 3) throw new Error("A curve needs at least three control points.");
-  return imported;
+  }
+            
+  //Falls andere Kante selektiert wurde, neuzeichnen:
+  var Palt = endpunktADerKanteInDerNaeheDerMaus;
+  ermittleKanteInDerNaeheDerMaus();
+  if (Palt!=endpunktADerKanteInDerNaeheDerMaus)
+    neuZeichnen = true;
+            
+  if (neuZeichnen)
+    paint();
+}
+    
+function mouseReleased(event) {
+  sichBewegenderPunkt = -1;
+  if ($("#checkboxCatchPoints").is(':checked'))
+    fangePunkte();
+  paint();
 }
 
-ratio.addEventListener("input", search);
-curveType.addEventListener("change", updateCurve);
-highContrast.addEventListener("change", draw);
-fitPoints.addEventListener("change", () => {
-  if (fitPoints.checked) fitView();
-  draw();
-});
-document.querySelector("#restart").addEventListener("click", restart);
-removePoint.addEventListener("click", () => deletePoint(selected));
-document.querySelector("#open").addEventListener("click", () => fileInput.click());
-fileInput.addEventListener("change", async () => {
-  const file = fileInput.files[0];
-  if (!file) return;
-  fileInput.value = "";
-  try {
-    const source = await file.text();
-    replacePoints(parsePoints(source));
-  } catch (error) {
-    fileError.textContent = `Could not open the curve. ${error.message}`;
-    fileError.hidden = false;
+/**
+ * Ermittelt den Index des Punktes der der Maus am nähesten liegt,
+ * sofern einer in der Nähe (selektierRadius) liegt.
+ * Liegt kein Punkt in der Nähe, wird -1 zurückgegeben.
+ **/
+function ermittlePunktInDerNaeheDerMaus() {
+  var besterPunkt = -1;
+  var besterAbstand = selektierRadius*selektierRadius+1;
+  var abstand;
+  var P;
+  for (var i=0; i<punkte.length; i++) {
+    P = punkte[i];
+    abstand = (koordinatenInPixelX(P.x)-mausX)*(koordinatenInPixelX(P.x)-mausX)+
+              (koordinatenInPixelY(P.y)-mausY)*(koordinatenInPixelY(P.y)-mausY);
+    if (abstand < besterAbstand) {
+      besterAbstand = abstand;
+      besterPunkt = i;
+    }
+  }              
+  return besterPunkt;
+}
+    
+function ermittleKanteInDerNaeheDerMaus() {
+  var besteKante = null;
+  var besterAbstand = selektierRadiusKurve;
+  var abstand;
+  var ax, ay, bx, by;
+  var K = null;
+  endpunktADerKanteInDerNaeheDerMaus = null;
+  for (var i=0; i<kanten.length; i++) {
+    K = kanten[i];
+    ax = koordinatenInPixelX(K.A.x);
+    ay = koordinatenInPixelY(K.A.y);
+    bx = koordinatenInPixelX(K.B.x);
+    by = koordinatenInPixelY(K.B.y);
+    var lambda = (mausX-ax)*(bx-ax)+(mausY-ay)*(by-ay);
+    if (lambda<0) 
+      abstand = (ax-mausX)*(ax-mausX)+(ay-mausY)*(ay-mausY);
+    else if (lambda > (bx-ax)*(bx-ax)+(by-ay)*(by-ay))
+      abstand = (bx-mausX)*(bx-mausX)+(by-mausY)*(by-mausY);
+    else 
+      abstand = (Math.abs((ax-mausX)*(by-ay)+(ay-mausY)*(ax-bx))/Math.sqrt((ax-bx)*(ax-bx)+(ay-by)*(ay-by))); 
+    if ((abstand < besterAbstand) || (besterAbstand==-1)) {
+      besterAbstand = abstand;
+      besteKante = K;
+    }
   }
-});
-document.querySelector("#save").addEventListener("click", () => {
-  const source = points.map(({ x, y }) => `(${x};${y})\n`).join("");
-  const url = URL.createObjectURL(new Blob([source], { type: "text/plain" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "square-peg.pts";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
+  if (besteKante==null)
+    endpunktADerKanteInDerNaeheDerMaus = null;
+  else
+    endpunktADerKanteInDerNaeheDerMaus = besteKante.indexA;
+  return besteKante;
+}
 
-restart();
+//Berechnung des Splines aus den gegebenen Punkten
+function berechneKurve(allesNeu) {
+  var kante;
+  var A, B;
+  var n = punkte.length;
+  
+  var smoothness = $("#selectSmoothCurve").val(); 
+  
+  if (smoothness=="smooth") {
+    //debugMessage("Draw Smooth Curve");
+    //glatte Kurve
+    if (kanten == undefined)
+      kanten = [];
+    //Fuer jeden bewegten Punkt, markiere auch dessen Nachbarn als bewegt:
+    for (var i=1; i<n; i++)
+      if (punkte[i].bewegt)
+        punkte[i-1].bewegt = true;
+    for (var i=n-2; i>=0; i--)
+      if (punkte[i].bewegt)
+        punkte[i+1].bewegt = true;
+    if (punkte[0].bewegt)
+      punkte[n-1].bewegt = true;
+    if (punkte[n-1].bewegt)
+      punkte[0].bewegt = true;
+    //Loesche alle Kanten die der Benutzer bewegt hat:
+    for (var i=kanten.length-1; i>=0; i--) {
+      kante = kanten[i];
+      if (kante.indexA.bewegt || kante.indexB.bewegt || allesNeu) {
+        kante.bewegt = true; //wird benoetigt fuer die Quadrate, die an dieser Kante liegen
+        kanten.remove(i);                       
+      }
+    }
+    for (var i=0; i<n; i++) {
+      A = punkte[i];
+      B = punkte[(i+1)%n];
+      if (A.bewegt || B.bewegt || allesNeu) {
+        var streckenZug = new Array(splineSteps+1);
+        for (var k=0; k<=splineSteps; k++) {
+          var t = k/splineSteps;
+          var c = new Array(4);
+          c[0] = (((-t+3)*t-3)*t+1)/6;
+          c[1] = (((3*t-6)*t)*t+4)/6;
+          c[2] = (((-3*t+3)*t+3)*t+1)/6;
+          c[3] = (t*t*t)/6;
+          streckenZug[k] = new Punkt(0,0);
+          for (var j=0; j<4; j++) {
+            streckenZug[k].x += c[j] * punkte[(i+j+n-1)%n].x;
+            streckenZug[k].y += c[j] * punkte[(i+j+n-1)%n].y;
+          } 
+        }
+        for (var k=0; k<splineSteps; k++)
+          kanten.push(new Kante(streckenZug[k],streckenZug[k+1],A,B));
+      }
+    }
+  } else
+  if (smoothness=="polygon") {
+    //debugMessage("Draw Polygon");
+    //Polygon
+    if (kanten == undefined)
+      kanten = [];
+    //Loesche alle Kanten die der Benutzer bewegt hat.
+    for (var i=kanten.length-1; i>=0; i--) {
+      kante = kanten[i];
+      if (kante.indexA.bewegt || kante.indexB.bewegt || allesNeu) {
+        kante.bewegt = true; //wird benoetigt fuer die Quadrate, die an dieser Kante liegen
+        kanten.remove(i);                       
+      }
+    }
+    for (var i=0; i<n; i++) {
+      A = punkte[i];
+      B = punkte[(i+1)%n];
+      if (A.bewegt || B.bewegt || allesNeu) 
+        kanten.push(new Kante(A,B,A,B));
+    }
+  }
+  //Koennen jetzt Punkte auf nicht-bewegt setzen, da Kanten aktualisiert wurden:
+  for (var i=0; i<n; i++) 
+    punkte[i].bewegt = false;
+}
+    
+  
+//Berechnet die Maße des Koordinatensystems, so dass alle Punkte eingefangen werden
+function fangePunkte() {
+  if (punkte.length==0) {
+    minX = -10;
+    minY = -10;
+    maxX = 10;
+    maxY = 10;                      
+  } else {
+    var P = punkte[0];
+    minX = P.x;
+    minY = P.y;
+    maxX = P.x;
+    maxY = P.y;
+    for (var i=0; i<punkte.length; i++) {
+      P = punkte[i];
+      if (minX > P.x) minX = P.x;
+      if (minY > P.y) minY = P.y;
+      if (maxX < P.x) maxX = P.x;
+      if (maxY < P.y) maxY = P.y;
+    }
+    if (minX==maxX) {
+      minX -= 10;
+      maxX += 10;
+    } else {
+      var d=(maxX-minX)*0.1;
+      minX -= d;
+      maxX += d;
+    }                              
+    if (minY==maxY) {
+      minY -= 10;
+      maxY += 10;
+    } else {
+      var d=(maxY-minY)*0.1;
+      minY -= d;
+      maxY += d;
+    }              
+  }
+  //Verhaeltnis dem Fenster anpassen:
+  //if (!initialisiert) return; //sonst schlaegt getWidth() und getHeight() fehl!
+  var faktor = canvasDOM.width/canvasDOM.height/(maxX-minX)*(maxY-minY);
+  if (faktor>1) {
+    var d=(maxX-minX)*(faktor-1)/2;
+    maxX += d;
+    minX -= d;                   
+  } else {
+    var d=(maxY-minY)*(1/faktor-1)/2;
+    maxY += d;
+    minY -= d;                   
+  }
+}
+
+function berechneQuadrate( allesNeu) {
+  if (quadrate == undefined || allesNeu)
+    quadrate = [];
+  var m = kanten.length;
+  var Ki, Kj, Kk, Kl;
+  var P1, P2, P3, P4;
+  var Q;
+  var mx, Mx, my, My;
+  var A1, A2, A3, A4;
+  var b1, b2;
+  var alpha, beta, gamma, delta;
+  var det;
+  var eps = 0.0000001;
+  var seitenVerhaeltnisse;
+  if (seitenVerhaeltnis==1.0)
+    seitenVerhaeltnisse = [seitenVerhaeltnis];
+  else
+    seitenVerhaeltnisse = [seitenVerhaeltnis, 1.0/seitenVerhaeltnis];
+  //Loesche Quadrate, die auf bewegten Kanten liegen:
+  for (var i=quadrate.length-1; i>=0; i--) {
+    Q = quadrate[i];
+    if (Q.indexKa.bewegt || Q.indexKb.bewegt || Q.indexKc.bewegt || Q.indexKd.bewegt)
+      quadrate.remove(i);
+  }        
+  //Finde neue Quadrate/Rechtecke:
+  seitenVerhaeltnisse.forEach(function(r) {
+    for (var i=0; i<m; i++) {
+      Ki = kanten[i];
+      if (Ki.bewegt || allesNeu) {
+        for (var j=0; j<m; j++) {
+          Kj = kanten[j];
+          for (var k=0; k<m; k++) {
+            Kk = kanten[k];
+            //Pruefe zuerst, ob es moeglicherweise ein gleichschenkliges Dreieck 
+            //auf diesen drei Kanten geben kann: (ggf. gibt es ein einfaches Hindernis: wir testen ob die Kante Kk die Boundingbox von der Drehung von Ki um alle Punkte von Kj schneidet) 
+            P1 = dreheAMinusNeunzigGradUmBUndSkaliere(Ki.A,Kj.A,r);
+            P2 = dreheAMinusNeunzigGradUmBUndSkaliere(Ki.A,Kj.B,r);
+            P3 = dreheAMinusNeunzigGradUmBUndSkaliere(Ki.B,Kj.A,r);
+            P4 = dreheAMinusNeunzigGradUmBUndSkaliere(Ki.B,Kj.B,r);
+            mx = Math.min(P1.x,Math.min(P2.x,Math.min(P3.x,P4.x)));
+            my = Math.min(P1.y,Math.min(P2.y,Math.min(P3.y,P4.y)));
+            Mx = Math.max(P1.x,Math.max(P2.x,Math.max(P3.x,P4.x)));
+            My = Math.max(P1.y,Math.max(P2.y,Math.max(P3.y,P4.y)));
+            if ((Kk.A.x>=mx || Kk.B.x>=mx) &&
+                (Kk.A.y>=my || Kk.B.y>=my) &&
+                (Kk.A.x<=Mx || Kk.B.x<=Mx) &&
+                (Kk.A.y<=My || Kk.B.y<=My)) {
+              //Test ueberstanden, ggf. gibt es also ein Quadrat mit den ersten drei Ecken auf Ki, Kj und Kk.
+             for (var l=0; l<m; l++) {
+               //Testen ob mindestens drei verschiedene Kanten vorkommen:
+               if ((i!=j && i!=k && j!=k) ||
+                   (i!=j && i!=l && j!=l) ||
+                   (i!=k && i!=l && k!=l) ||
+                   (j!=k && j!=l && k!=l)) {
+                 Kl = kanten[l];
+                 //Mache den gleichen Test nochmal:
+                 P1 = dreheAMinusNeunzigGradUmBUndSkaliere(Kj.A,Kk.A,1/r);
+                 P2 = dreheAMinusNeunzigGradUmBUndSkaliere(Kj.A,Kk.B,1/r);
+                 P3 = dreheAMinusNeunzigGradUmBUndSkaliere(Kj.B,Kk.A,1/r);
+                 P4 = dreheAMinusNeunzigGradUmBUndSkaliere(Kj.B,Kk.B,1/r);
+                 mx = Math.min(P1.x,Math.min(P2.x,Math.min(P3.x,P4.x)));
+                 my = Math.min(P1.y,Math.min(P2.y,Math.min(P3.y,P4.y)));
+                 Mx = Math.max(P1.x,Math.max(P2.x,Math.max(P3.x,P4.x)));
+                 My = Math.max(P1.y,Math.max(P2.y,Math.max(P3.y,P4.y)));
+                 if ((Kl.A.x>=mx || Kl.B.x>=mx) &&
+                     (Kl.A.y>=my || Kl.B.y>=my) &&
+                     (Kl.A.x<=Mx || Kl.B.x<=Mx) &&
+                     (Kl.A.y<=My || Kl.B.y<=My)) {
+                   //Test wieder ueberstanden, ggf. gibt es also ein Quadrat mit den vier Ecken auf Ki, Kj, Kk und Kl.
+                   //Loese Gleichungssystem:
+                   // ( A1  A2 ) (alpha)  =  (b1)
+                   // ( A3  A4 ) (beta )  =  (b2) 
+                   A1 = r*((Kk.A.x-Kk.B.x)*(Ki.A.x-Ki.B.x) + (Kk.B.y-Kk.A.y)*(Ki.B.y-Ki.A.y));
+                   A2 = (Kk.A.x-Kk.B.x)*(r*(Kj.B.x-Kj.A.x)-Kj.A.y+Kj.B.y) + (Kk.B.y-Kk.A.y)*(Kj.B.x-Kj.A.x+r*(Kj.A.y-Kj.B.y));
+                   A3 = (Kl.A.x-Kl.B.x)*(r*(Ki.A.x-Ki.B.x)-Ki.A.y+Ki.B.y) + (Kl.B.y-Kl.A.y)*(Ki.B.x-Ki.A.x+r*(Ki.B.y-Ki.A.y));
+                   A4 = r*((Kl.A.x-Kl.B.x)*(Kj.B.x-Kj.A.x) + (Kl.B.y-Kl.A.y)*(Kj.A.y-Kj.B.y));
+                   b1 = (Kk.A.y-Kk.B.y)*(r*(Ki.A.y-Kj.A.y)+Kj.A.x-Kk.A.x) + (Kk.B.x-Kk.A.x)*(r*(-Ki.A.x+Kj.A.x)+Kj.A.y-Kk.A.y);
+                   b2 = (Kl.B.x-Kl.A.x)*(r*(-Ki.A.x+Kj.A.x)+Ki.A.y-Kl.A.y) + (Kl.A.y-Kl.B.y)*(r*(Ki.A.y-Kj.A.y)+Ki.A.x-Kl.A.x);
+                   det = A1*A4-A2*A3;
+                   if (det==0)
+                     det = 1;
+                   alpha = (b1*A4-A2*b2)/det;
+                   beta  = (A1*b2-b1*A3)/det;
+                   if (-eps<alpha && alpha < 1+eps &&
+                       -eps<beta  && beta  < 1+eps) {
+                     var X = new Punkt(Ki.A.x+alpha*(Ki.B.x-Ki.A.x),Ki.A.y+alpha*(Ki.B.y-Ki.A.y));
+                     var Y = new Punkt(Kj.A.x+beta *(Kj.B.x-Kj.A.x),Kj.A.y+beta *(Kj.B.y-Kj.A.y));
+                     var W = dreheANeunzigGradUmBUndSkaliere(Y,X,r);
+                     var Z = dreheANeunzigGradUmBUndSkaliere(X,W,1/r);
+                     gamma = (Z.x-Kk.A.x)/(Kk.B.x-Kk.A.x);
+                     delta = (W.x-Kl.A.x)/(Kl.B.x-Kl.A.x);
+                     if (-eps<gamma && gamma < 1+eps &&
+                         -eps<delta && delta < 1+eps) {
+                       //Haben Quadrat gefunden! (bis auf eps, aber wir nehmen lieber zu viel Quadrate als zu wenig)
+                       Q = new Quadrat(X,Y,Z,W,Ki,Kj,Kk,Kl);
+                       quadrate.push(Q);
+                     }
+                   }                                   
+                 }
+               }
+             }
+           }
+         }   
+       }
+     }
+    }
+  });
+  //Koennen Kanten als nicht-bewegt markieren, da alle Updates gemacht wurden:
+  for (var i=0; i<m; i++) 
+    kanten[i].bewegt = false;
+}
+
+
+//$('body').on('contextmenu', 'canvas', function(e){ return false; });
+// do cool things with the context
+
+//function $(i){ return document.getElementById(i); }
+
+function determineMousePosition(event) {
+  var rect = canvasDOM.getBoundingClientRect();
+  var root = document.documentElement;
+  
+  mausX = event.clientX - rect.left,
+  mausY = event.clientY - rect.top;
+  return;
+  
+  if(event.offsetX || event.offsetX==0) {
+//  if(event.offsetX) {
+    mausX = event.offsetX;
+    mausY = event.offsetY;
+  } else if (event.layerX || event.layerX==0) {
+//  } else if (event.layerX) {
+    mausX = event.layerX - rect.left - root.scrollLeft;
+    mausY = event.layerY - rect.top - root.scrollTop;
+  } else {
+    mausX = event.pageX;
+    mausY = event.pageY;  
+  }
+}
+
+//Umrechnen von Koordinaten in Pixel oder umgekehrt
+function koordinatenInPixelX(x) {
+  return canvasDOM.width*(x-minX)/(maxX-minX);
+}
+
+function koordinatenInPixelY(y) {
+  return canvasDOM.height-canvasDOM.height*(y-minY)/(maxY-minY);
+//  return canvasDOM.height*(y-minY)/(maxY-minY);
+}
+
+function pixelInKoordinatenX(x) {
+  return (maxX-minX)*x/canvasDOM.width+minX;
+}
+    
+function pixelInKoordinatenY(y) {
+  return (maxY-minY)*(canvasDOM.height-y)/canvasDOM.height+minY;
+//  return (maxY-minY)*y/canvasDOM.height+minY;
+}
+
+//Hinzufügen eines neuen Punktes zur Punktemenge
+function neuerPunkt(x, y) {
+  var K = ermittleKanteInDerNaeheDerMaus();
+  //debugMessage("Neuer Punkt"+x+" "+y+" "+K);
+  if (K==null) return -1;
+  K.indexA.bewegt = true; //damit die alte Kante geloescht wird 
+  var P = new Punkt(x,y);
+  var index = punkte.indexOf(K.indexB);
+  //debugMessage(index);
+  punkte.splice(index,0,P); //fuege P an Stelle index hinzu
+  berechneKurve(false);
+  berechneQuadrate(false);
+  return index;
+}
+
+    
+//////////////////// Canvas /////////////////////
+
+function debugMessage(msg) {
+  $("#debugInfo").html(msg);
+}
+
+// When the browser is ready...
+$(function() {
+
+  root = document.documentElement;
+
+  //The following is the canvas that is seen in the browser:
+  canvasDOM = document.getElementById('myCanvas');
+  contextDOM = canvasDOM.getContext('2d');
+  contextDOM.imageSmoothingEnabled = true;
+  //contextDOM.translate(0.5,0.5);
+
+  //The following is the buffer canvas that we draw to.
+  //Once drawing is finished, simply call canvasDOMUpdate() to show what was drawn.
+  //This is my way to do dubble buffering. Is there a better way?
+  canvas = document.createElement('canvas');
+  canvas.width = canvasDOM.width;
+  canvas.height = canvasDOM.height;
+  context = canvas.getContext('2d');
+
+  if (!doubleBuffering) {
+    canvas = canvasDOM;
+    context = contextDOM;
+  }
+
+  canvasDOM.oncontextmenu = function (e) {
+    e.preventDefault();
+  };
+
+  
+  context.lineWidth = 2;
+  //context.fillText('Hello World!', 150, 100);
+  canvasDOMUpdate();
+
+  
+  
+  canvasDOM.onmousedown = function(event) {
+    event.preventDefault();
+    mousePressed(event);
+  }
+
+  root.onmousemove = function (event) {
+    //event.preventDefault();
+    determineMousePosition(event);
+    mouseMoved(event);
+  }
+
+  root.onmouseup = function(event) {
+    event.preventDefault();
+    mouseReleased(event);
+  }
+
+  $("#sliderAspectRatio").slider({
+    //range: "min",
+    value: 1000,
+    min: 1,
+    max: 1000,
+    slide: function(event, ui) {
+      if (seitenVerhaeltnis != ui.value/1000) {
+        seitenVerhaeltnis = ui.value/1000;
+        berechneQuadrate(true);
+        paint();
+      }      
+    }
+  });
+    
+  // Set the initial slider amount in the #amount div element
+  var value = $("#sliderAspectRatio").slider("value");
+  $("#debugInfo").html(value);
+  
+  
+  $("#checkboxCatchPoints").button({
+    checked: true,
+    label: "Catch points!",
+    text: true,
+    position: { my: "top", at: "top" }    
+  });
+  $("#checkboxCatchPoints").change(function () {
+    if ($("#checkboxCatchPoints").is(':checked')) {
+      fangePunkte();
+      paint();
+    }
+    //debugMessage($("#checkboxCatchPoints").is(':checked'));
+  });
+
+  
+  $("#selectSmoothCurve").selectmenu({
+    change: function(event, data) {
+      berechneKurve(true);
+      berechneQuadrate(false);
+      paint();
+    },
+    width: 180,
+  });
+
+  $("#selectColors").selectmenu({
+    change: function(event, data) {
+      paint();
+    },
+    width: 180,
+  });
+
+  $("#buttonRestart").button({label: "Restart", text: true});
+  $("#buttonRestart").click(function () {
+    ladeStandardPunktKonfiguration();
+    paint();
+  });
+
+  $("#buttonOpen").button({label: "Open", text: true});
+  $("#buttonSave").button({label: "Save", text: true});
+
+ 
+  $("#buttonInfo").button({label: "Info", text: true});
+  $("#buttonInfo").click(function (event) {
+    event.preventDefault();
+    $("#debugInfo").html(-10);
+    $("#dialogInfo").dialog("open");
+  });
+
+  $("#dialogInfo").dialog({
+    autoOpen: false,
+    closeOnEscape: true,
+    position: { my: "center", at: "center", of: window },
+    width: 400,
+    buttons: [{
+      text: "OK",
+      click: function() {
+        $(this).dialog("close");
+      }
+    }]
+  });
+  
+  //$("#buttonsetTop").buttonset();
+  //$("#buttonsetBottom").buttonset();
+
+  
+  
+  debugMessage(canvasDOM.width+" "+canvasDOM.height);
+
+
+  init();
+
+
+});
+  

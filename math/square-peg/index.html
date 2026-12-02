@@ -2,76 +2,62 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Square Peg Applet – Benjamin Matschke</title>
-    <meta
-      name="description"
-      content="Draw a closed curve and explore its inscribed squares and rectangles."
-    />
-    <link rel="stylesheet" href="../css/style.css" />
-    <link rel="stylesheet" href="style.css" />
+    <meta name="viewport" content="width=620" />
+    <title>Square Peg Applet - Benjamin Matschke</title>
+    <meta name="author" content="Benjamin Matschke" />
+    <link rel="stylesheet" href="jquery/jquery-ui.css" />
+    <script src="jquery/jquery.js" defer></script>
+    <script src="jquery/jquery-ui.js" defer></script>
     <script src="applet.js" defer></script>
   </head>
   <body>
-    <main class="horizontal-container">
-      <nav aria-label="Research"><a href="../">← Math research</a></nav>
-      <h1>Square Peg Applet</h1>
-      <p>
-        Drag the red control points to reshape the closed curve. Click or tap near the curve to
-        add a point. Right-click a point or select it and use <strong>Remove point</strong> to
-        delete it.
-      </p>
+    <main style="width: 600px; margin: 0 auto;">
+      <div style="background: #dcdcfa; text-align: center;">
+        <div id="buttonsetTop">
+          <input id="checkboxCatchPoints" type="checkbox" />
+          <label for="checkboxCatchPoints">Catch points!</label>
+          <button id="buttonRestart" type="button">Restart</button>
+          <button id="buttonOpen" type="button" style="display: none;">Open</button>
+          <button id="buttonSave" type="button" style="display: none;">Save</button>
+          <button id="buttonInfo" type="button">Info</button>
+        </div>
 
-      <div class="applet">
-        <div class="controls">
-          <label>Curve
-            <select id="curve-type">
-              <option value="smooth">Smooth curve</option>
-              <option value="polygon">Polygon</option>
-            </select>
-          </label>
-          <div class="ratio-control">
-            <label for="aspect-ratio">Aspect ratio</label>
-            <output id="ratio-value" for="aspect-ratio" aria-live="off">1.000</output>
-            <input id="aspect-ratio" type="range" min="0.001" max="1" step="0.001" value="1" />
-          </div>
-          <label><input id="fit-points" type="checkbox" checked /> Catch points</label>
-          <label><input id="high-contrast" type="checkbox" /> High contrast</label>
+        <canvas id="myCanvas" width="600" height="370">
+          Your browser does not support the canvas element.
+        </canvas><br />
+
+        <div id="buttonsetBottom">
+          <div id="sliderAspectRatio" style="width: 100px; display: inline-block; vertical-align: 10px;"></div>&nbsp;&nbsp;
+          <select name="selectSmoothCurve" id="selectSmoothCurve" aria-label="Curve">
+            <option value="smooth">Smooth curve</option>
+            <option value="polygon" selected>Polygon</option>
+          </select>
+          <select name="selectColors" id="selectColors" aria-label="Colors">
+            <option value="normal" selected>Normal colors</option>
+            <option value="contrast">High contrast</option>
+          </select>
         </div>
-        <canvas
-          id="curve"
-          width="1200"
-          height="740"
-          tabindex="0"
-          aria-label="Editable closed curve"
-          aria-describedby="keyboard-help"
-        >This applet needs a browser with canvas support.</canvas>
-        <p id="result" class="result" role="status"></p>
-        <div class="controls actions">
-          <button id="restart" type="button">Restart</button>
-          <button id="remove-point" type="button" disabled>Remove point</button>
-          <button id="open" type="button">Open .pts</button>
-          <input id="file" type="file" accept=".pts,text/plain" hidden />
-          <button id="save" type="button">Save .pts</button>
-        </div>
-        <p id="file-error" role="alert" hidden></p>
-        <noscript><p>Enable JavaScript to use the applet.</p></noscript>
       </div>
 
-      <details>
-        <summary>Keyboard controls</summary>
-        <p id="keyboard-help">
-          Focus the drawing. Use Page Up or Page Down to select a point, the arrow keys to move
-          it, Insert to add a point after it, and Delete to remove it. The curve needs at least
-          three control points.
-        </p>
-      </details>
       <p>
-        The square peg problem asks whether every simple closed plane curve contains the four
-        vertices of a square. In smooth mode the applet searches a piecewise-linear approximation
-        of the spline. Read more in
-        <a href="../papers/SquarePegAndRelatives.pdf">On the Square Peg Problem and some relatives</a>.
+        This is a javascript version of the
+        <a href="https://web.archive.org/web/20200129010738/https://www.math.u-bordeaux.fr/~bmatschke/squarepeg2/index.php">Square Peg Applet</a>.
+        It is considerably slower and you cannot open and save curves.
+        Apart from that it's the same program.
       </p>
+      <p><a href="../">Back to the math page</a></p>
+      <noscript><p>Enable JavaScript to use the applet.</p></noscript>
+
+      <div id="dialogInfo" title="Info" style="display: none;">
+        <div style="font-size: 14px;">
+          Usage:<br />
+          - add and move points with left mouse button<br />
+          - delete points with right mouse button<br /><br />
+          Contact:<br />
+          - <a href="../">bmatschke.github.io/math/</a><br /><br />
+          (c) Benjamin Matschke 2010
+        </div>
+      </div>
     </main>
   </body>
 </html>
