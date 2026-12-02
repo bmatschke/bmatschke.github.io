@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Square Peg Applet – Benjamin Matschke</title>
+    <meta
+      name="description"
+      content="Draw a closed curve and explore its inscribed squares and rectangles."
+    />
+    <link rel="stylesheet" href="../css/style.css" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="applet.js" defer></script>
+  </head>
+  <body>
+    <main class="horizontal-container">
+      <nav aria-label="Research"><a href="../">← Math research</a></nav>
+      <h1>Square Peg Applet</h1>
+      <p>
+        Drag the red control points to reshape the closed curve. Click or tap near the curve to
+        add a point. Right-click a point or select it and use <strong>Remove point</strong> to
+        delete it.
+      </p>
+
+      <div class="applet">
+        <div class="controls">
+          <label>Curve
+            <select id="curve-type">
+              <option value="smooth">Smooth curve</option>
+              <option value="polygon">Polygon</option>
+            </select>
+          </label>
+          <div class="ratio-control">
+            <label for="aspect-ratio">Aspect ratio</label>
+            <output id="ratio-value" for="aspect-ratio" aria-live="off">1.000</output>
+            <input id="aspect-ratio" type="range" min="0.001" max="1" step="0.001" value="1" />
+          </div>
+          <label><input id="fit-points" type="checkbox" checked /> Catch points</label>
+          <label><input id="high-contrast" type="checkbox" /> High contrast</label>
+        </div>
+        <canvas
+          id="curve"
+          width="1200"
+          height="740"
+          tabindex="0"
+          aria-label="Editable closed curve"
+          aria-describedby="keyboard-help"
+        >This applet needs a browser with canvas support.</canvas>
+        <p id="result" class="result" role="status"></p>
+        <div class="controls actions">
+          <button id="restart" type="button">Restart</button>
+          <button id="remove-point" type="button" disabled>Remove point</button>
+          <button id="open" type="button">Open .pts</button>
+          <input id="file" type="file" accept=".pts,text/plain" hidden />
+          <button id="save" type="button">Save .pts</button>
+        </div>
+        <p id="file-error" role="alert" hidden></p>
+        <noscript><p>Enable JavaScript to use the applet.</p></noscript>
+      </div>
+
+      <details>
+        <summary>Keyboard controls</summary>
+        <p id="keyboard-help">
+          Focus the drawing. Use Page Up or Page Down to select a point, the arrow keys to move
+          it, Insert to add a point after it, and Delete to remove it. The curve needs at least
+          three control points.
+        </p>
+      </details>
+      <p>
+        The square peg problem asks whether every simple closed plane curve contains the four
+        vertices of a square. In smooth mode the applet searches a piecewise-linear approximation
+        of the spline. Read more in
+        <a href="../papers/SquarePegAndRelatives.pdf">On the Square Peg Problem and some relatives</a>.
+      </p>
+    </main>
+  </body>
+</html>
